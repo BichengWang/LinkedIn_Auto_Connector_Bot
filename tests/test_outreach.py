@@ -13,6 +13,20 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize(("headline", "eligible"), [
+    ("Software / AI Investor at Lightspeed", True),
+    ("Partner at Andreessen Horowitz - Infrastructure & AI", True),
+    ("GTM Partner at a16z | AI Infrastructure", False),
+    ("Operating Partner, AI at Sequoia", False),
+    ("Talent Partner at Sequoia | AI", False),
+    ("AI engineer at a venture capital firm | Sequoia", False),
+])
+def test_ai_investor_requires_an_investment_role(headline, eligible):
+    ledger = runpy.run_path(str(ROOT / ".scripts/linkedin_outreach.py"))
+    search = next(s for s in ledger["CONFIG"]["searches"] if s["name"] == "ai-investors")
+    assert ledger["qualifies"]({"action": "connect", "degree": "2nd", "headline": headline}, search) == eligible
+
+
 def test_invite_deadline_and_rolling_cap(tmp_path, monkeypatch):
     monkeypatch.setenv("LINKEDIN_OUTREACH_HOME", str(tmp_path))
     ledger = runpy.run_path(str(ROOT / ".scripts/linkedin_outreach.py"))
