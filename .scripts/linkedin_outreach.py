@@ -34,9 +34,9 @@ SEARCH_PAGES = 100  # LinkedIn serves at most 100 pages of people-search results
 LIVE = ("claimed", "sent", "unknown")  # writes that may have reached LinkedIn
 AGE_DAYS = {"m": 1 / 1440, "h": 1 / 24, "d": 1, "w": 7, "mo": 30, "yr": 365, "y": 365}
 THREAD_CHECK_MAX_AGE = timedelta(hours=2)  # a message needs a recent "no conversation yet" check
-WINDOW = timedelta(hours=CONFIG["window_hours"])
+WINDOW = timedelta(minutes=CONFIG["window_minutes"])
 # An unfinished round younger than this is still running; an older one died without `finish`.
-ROUND_STALE = WINDOW + timedelta(hours=1)
+ROUND_STALE = timedelta(hours=4)
 DAILY_CAPS = {"message": "messages_per_day", "react": "reactions_per_day", "comment": "comments_per_day"}
 OCCASION_KINDS = ("catchup", "react", "comment")  # deduped per person and occasion, not per person
 FRONTIER = list(CONFIG["frontier_labs"].values())
@@ -228,8 +228,8 @@ def round_blocked(db):
     age = now() - datetime.fromisoformat(started)
     if (not finished or finished < started) and age < ROUND_STALE:
         return f"the round started at {started} is still running"
-    if age < timedelta(hours=CONFIG["round_min_gap_hours"]):
-        return f"the last round started at {started}, less than {CONFIG['round_min_gap_hours']} h ago"
+    if age < WINDOW:
+        return f"the last round started at {started}, less than {CONFIG['window_minutes']} minutes ago"
     return None
 
 
@@ -246,7 +246,7 @@ def snapshot(db):
         "round": {"started_at": get(db, "round_started_at"), "finished_at": get(db, "round_finished_at")},
         "go_live": get(db, "go_live"),
         "invites": {
-            "used": invites_used(db), "cap": CONFIG["invites_per_window"], "window_hours": CONFIG["window_hours"],
+            "used": invites_used(db), "cap": CONFIG["invites_per_window"], "window_minutes": CONFIG["window_minutes"],
             "paused_until": invites_paused(db),
         },
         **{kind + "s": {"used": used_today(db, kind), "cap": CONFIG[cap]} for kind, cap in DAILY_CAPS.items()},
@@ -263,9 +263,11 @@ def status(db, args):
 
 
 def start(db, args):
+    db.execute("BEGIN IMMEDIATE")
     if reason := round_blocked(db):
         stop(1, f"skip: {reason}")
     put(db, "round_started_at", stamp())
+    db.commit()
     emit(snapshot(db))
 
 
@@ -297,29 +299,60 @@ def ingest(db, args):
             db.execute("UPDATE people SET core = 1 WHERE username = ?", (row["username"],))
     else:
         search = next(s for s in CONFIG["searches"] if s["name"] == args.search)
-        cursor = search_cursor(db, search["name"])
-        cursor = {"keyword": cursor["keyword"], "page": cursor["page"] + 1}
-        if not rows or cursor["page"] > SEARCH_PAGES:
-            cursor = {"keyword": (cursor["keyword"] + 1) % len(search["keywords"]), "page": 1}
-        put(db, "search_cursors", {**get(db, "search_cursors", {}), search["name"]: cursor})
+        if not args.mcp:
+            cursor = search_cursor(db, search["name"])
+            cursor = {"keyword": cursor["keyword"], "page": cursor["page"] + 1}
+            if not rows or cursor["page"] > SEARCH_PAGES:
+                cursor = {"keyword": (cursor["keyword"] + 1) % len(search["keywords"]), "page": 1}
+            put(db, "search_cursors", {**get(db, "search_cursors", {}), search["name"]: cursor})
         for row in rows:
             upsert(db, row)
             if search.get("frontier"):
                 db.execute("UPDATE people SET core = 1 WHERE username = ?", (row["username"],))
-            if row.get("action") == "connect" and not blocked(db, row["username"], "invite"):
+            if qualifies(row, search) and not blocked(db, row["username"], "invite"):
                 queued_now += db.execute(
-                    "UPDATE people SET candidate_at = coalesce(candidate_at, ?) WHERE username = ? AND connected_on IS NULL",
+                    "UPDATE people SET candidate_at = ? WHERE username = ? AND connected_on IS NULL",
                     (stamp(), row["username"]),
                 ).rowcount
     emit({"ingested": len(rows), "queued": queued_now})
 
 
+def qualifies(row, search):
+    if row.get("action") != "connect" or row.get("degree") not in ("2nd", "3rd"):
+        return False
+    # Former employers and roles after these markers are not current-role evidence.
+    headline = re.split(r"\b(?:ex[-\s]|former(?:ly)?\b|previously\b|past[: ])", row.get("headline") or "", flags=re.I)[0]
+    patterns = CONFIG["headline_patterns"]
+    return all(re.search(patterns[key], headline, re.I) for key in search.get("requires", [])) and not any(
+        re.search(patterns[key], headline, re.I) for key in search.get("excludes", [])
+    )
+
+
 def next_search(db, args):
     """Next people-search page; a search with `weight` n gets n turns per rotation."""
-    turn = get(db, "search_turn", 0)
-    rotation = [search for search in CONFIG["searches"] for _ in range(search.get("weight", 1))]
+    key = "mcp_search_turn" if args.mcp else "search_turn"
+    turn = get(db, key, 0)
+    searches = CONFIG["searches"]
+    rotation = [
+        search for turn_index in range(max(s.get("weight", 1) for s in searches))
+        for search in searches if turn_index < search.get("weight", 1)
+    ]
     search = rotation[turn % len(rotation)]
-    put(db, "search_turn", turn + 1)
+    put(db, key, turn + 1)
+    if args.mcp:
+        # MCP serves one page and accepts one current employer per search.
+        key = "mcp_query_" + search["name"]
+        index = get(db, key, 0)
+        put(db, key, index + 1)
+        if search.get("frontier"):
+            company = FRONTIER[index % len(FRONTIER)]
+            index //= len(FRONTIER)
+        keyword = search["keywords"][index % len(search["keywords"])]
+        query = {"keywords": keyword, "network": search["network"]}
+        if search.get("frontier"):
+            query["current_company"] = company
+        emit({"search": search["name"], "query": query})
+        return
     cursor = search_cursor(db, search["name"])
     keyword = search["keywords"][cursor["keyword"] % len(search["keywords"])]
     url = people_search_url(keyword, cursor["page"], search_facets(search))
@@ -374,8 +407,8 @@ def posts_due(db, args):
 def queued(db, limit):
     """Cold-invite candidates, frontier-lab people first."""
     rows = db.execute(
-        "SELECT username, name, headline, core FROM people WHERE candidate_at IS NOT NULL AND connected_on IS NULL"
-        " ORDER BY core DESC, candidate_at, username"
+        "SELECT username, name, headline, core FROM people WHERE candidate_at >= ? AND connected_on IS NULL"
+        " ORDER BY core DESC, candidate_at, username", (get(db, "round_started_at", ""),)
     )
     return [dict(row) for row in rows if not blocked(db, row["username"], "invite")][:limit]
 
@@ -478,7 +511,7 @@ def claim(db, args):
         if paused := invites_paused(db):
             stop(3, f"invites are paused until {paused}: {get(db, 'invites_pause_reason')}")
         if not invites_left(db):
-            stop(3, f"invite cap of {CONFIG['invites_per_window']} per {CONFIG['window_hours']} h reached")
+            stop(3, f"invite cap of {CONFIG['invites_per_window']} per {CONFIG['window_minutes']} minutes reached")
         if len(text) > CONFIG["invite_note_max_chars"]:
             stop(2, f"invite note is longer than {CONFIG['invite_note_max_chars']} characters")
         person = db.execute("SELECT connected_on FROM people WHERE username = ?", (username,)).fetchone()
@@ -510,8 +543,13 @@ def claim(db, args):
             stop(2, f"{username} has no conversation check from the last {THREAD_CHECK_MAX_AGE}; never message without one")
     last = db.execute("SELECT max(at) FROM actions WHERE outcome IN (?, ?, ?)", LIVE).fetchone()[0]
     if last:
-        gap = random.uniform(*CONFIG["write_gap_seconds"]) - (now() - datetime.fromisoformat(last)).total_seconds()
+        spacing = WINDOW.total_seconds() / CONFIG["invites_per_window"] if kind == "invite" else random.uniform(*CONFIG["write_gap_seconds"])
+        gap = spacing - (now() - datetime.fromisoformat(last)).total_seconds()
         time.sleep(max(0, gap))
+    if kind == "invite":
+        start = get(db, "round_started_at")
+        if not start or (get(db, "round_finished_at") or "") >= start or now() >= datetime.fromisoformat(start) + WINDOW:
+            stop(3, "invitation window closed")
     db.execute(
         "INSERT INTO actions (username, kind, reason, occasion, day, at, text, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, 'claimed')",
         (username, kind, args.reason, occasion, today().isoformat(), stamp(), text or None),
@@ -584,7 +622,9 @@ def main():
     command = commands.add_parser("ingest", help="record page rows (JSON list on stdin)")
     command.add_argument("kind", choices=("connections", "viewers", "search", "core"))
     command.add_argument("--search", help="search name from next-search (kind=search)")
-    commands.add_parser("next-search", help="URL of the next people-search page to read")
+    command.add_argument("--mcp", action="store_true", help="rows came from MCP people search")
+    command = commands.add_parser("next-search", help="URL of the next people-search page to read")
+    command.add_argument("--mcp", action="store_true", help="return arguments for MCP people search")
     commands.add_parser("next-core-page", help="URL of the next page of frontier-lab connections")
     command = commands.add_parser("candidates", help="queued cold-invite candidates")
     command.add_argument("limit", type=int)

@@ -21,10 +21,10 @@ const FAILURES_BEFORE_PAUSE = 3;
 const BARREN_PAGES_BEFORE_STOP = 8;
 // connect_with_person statuses that prove nothing was sent; anything unlisted may have landed.
 const INVITE_OUTCOME = {
-  connected: "sent",
   accepted: "skipped",
   pending: "skipped",
   already_connected: "skipped",
+  follow_only: "skipped",
   connect_unavailable: "failed",
   unavailable: "failed",
 };
@@ -416,10 +416,20 @@ async function invite(tool, { username, reason, text }) {
   } catch (error) {
     reply = { status: "tool_error", message: String(error?.message ?? error) };
   }
-  const outcome = INVITE_OUTCOME[reply.status] ?? "unknown";
-  await ledger(["result", username, "invite", outcome, "--status", String(reply.status)]);
+  // "connected" can also mean Connect merely disappeared. Require the post-submit Pending state.
+  const confirmed = reply.status === "connected" && /state after send:\s*pending\b/i.test(reply.message ?? "");
+  const outcome = confirmed ? "sent" : INVITE_OUTCOME[reply.status] ?? "unknown";
+  await ledger(["result", username, "invite", outcome, "--status", confirmed ? "pending_after_send" : String(reply.status)]);
   const settled = { username, kind: "invite", outcome, status: reply.status, message: reply.message };
   inviteFailures = outcome === "failed" || outcome === "unknown" ? inviteFailures + 1 : 0;
+  const detail = `${reply.status} ${reply.message ?? ""}`;
+  if (/weekly.{0,40}limit|invitation.{0,30}limit reached|too many requests|rate.limit|\b429\b/i.test(detail)) {
+    await ledger(["pause-invites", "--days", "1", "--reason", detail.slice(0, 300)]);
+    return { ...settled, stop: true, refused: detail.slice(0, 300) };
+  }
+  if (["unparsed", "tool_error"].includes(reply.status) || /captcha|checkpoint|sign.in required|verification required/i.test(detail)) {
+    return { ...settled, stop: true, refused: detail.slice(0, 300) };
+  }
   if (inviteFailures >= FAILURES_BEFORE_PAUSE) {
     inviteFailures = 0;
     const why = `${FAILURES_BEFORE_PAUSE} invites in a row did not go through; last: ${reply.status} ${reply.message ?? ""}`;
@@ -495,24 +505,61 @@ export async function deliver(tool, items) {
   return results;
 }
 
+async function searchPeople(tool, query) {
+  const page = await mcp(tool, "search_people", query);
+  const body = page.sections?.search_results;
+  if (page.section_errors?.search_results || typeof body !== "string") {
+    throw new Error(`LinkedIn people search: ${JSON.stringify(page.section_errors?.search_results ?? page.message ?? page.status ?? "missing results")}`);
+  }
+  if (query.current_company) {
+    const companies = JSON.parse(new URL(page.url).searchParams.get("currentCompany") ?? "[]");
+    if (!companies.includes(query.current_company)) throw new Error("LinkedIn did not retain the current-company filter");
+  }
+  const links = new Map();
+  for (const ref of page.references?.search_results ?? []) {
+    if (ref.kind !== "person") continue;
+    const slug = /^(?:https:\/\/www\.linkedin\.com)?\/in\/([^/?#]+)\/?(?:[?#].*)?$/.exec(ref.url)?.[1];
+    if (!slug || !ref.text) continue;
+    const name = ref.text.trim();
+    if (!links.has(name)) links.set(name, new Set());
+    links.get(name).add(decodeURIComponent(slug));
+  }
+  // References also include mutual connections. Match a unique name to the heading of its own card.
+  const cards = [...body.matchAll(/^([^\n]+?)\s*\n[ \t]*[•·][ \t]*(1st|2nd|3rd)\+?[^\n]*$/gm)];
+  return cards.flatMap((card, i) => {
+    const name = card[1].trim();
+    const urls = links.get(name);
+    if (urls?.size !== 1 || card[2] === "1st") return [];
+    const lines = body.slice(card.index + card[0].length, cards[i + 1]?.index ?? body.length)
+      .split("\n").map(line => line.trim()).filter(Boolean);
+    if (!lines.includes("Connect") || lines.includes("Pending")) return [];
+    return [{ username: [...urls][0], name, degree: card[2], headline: lines[0], action: "connect" }];
+  });
+}
+
 /** Send up to `batch` cold invites from the configured searches. Call again until `done`. */
-export async function runInvites(browser, tool, { batch = 10 } = {}) {
+export async function runInvites(browser, tool, { batch = 10, mcpSearch = false } = {}) {
   const status = (await ledger(["status"])).json();
   if (status.invites.paused_until) return { done: true, reason: `invites paused until ${status.invites.paused_until}`, results: [] };
   if (status.invites.used >= status.invites.cap) {
-    return { done: true, reason: `invite cap of ${status.invites.cap} per ${status.invites.window_hours} h reached`, results: [] };
+    return { done: true, reason: `invite cap of ${status.invites.cap} per ${status.invites.window_minutes} minutes reached`, results: [] };
   }
   const results = [];
+  const deadline = Date.parse(status.round.started_at) + status.invites.window_minutes * 60000;
+  const source = mcpSearch ? ["--mcp"] : [];
   while (results.length < batch) {
+    if (!status.round.started_at || status.round.finished_at >= status.round.started_at || Date.now() >= deadline) {
+      return { done: true, reason: "invitation window closed", results };
+    }
     const queue = (await ledger(["candidates", String(batch - results.length)])).json();
     if (!queue.length) {
       if (barrenPages >= BARREN_PAGES_BEFORE_STOP) {
         barrenPages = 0;
         return { done: true, reason: `${BARREN_PAGES_BEFORE_STOP} search pages in a row had nobody to invite`, results };
       }
-      const next = (await ledger(["next-search"])).json();
-      const rows = await scan(browser, next.url, "search");
-      const { queued } = (await ledger(["ingest", "search", "--search", next.search], rows)).json();
+      const next = (await ledger(["next-search", ...source])).json();
+      const rows = mcpSearch ? await searchPeople(tool, next.query) : await scan(browser, next.url, "search");
+      const { queued } = (await ledger(["ingest", "search", "--search", next.search, ...source], rows)).json();
       barrenPages = queued ? 0 : barrenPages + 1;
       continue;
     }
@@ -523,6 +570,29 @@ export async function runInvites(browser, tool, { batch = 10 } = {}) {
     }
   }
   return { done: false, results };
+}
+
+/** Run a single invite-only window and return the ledger receipts, even if a search fails. */
+export async function runInvitationRound(tool) {
+  const config = await Bun.file(`${import.meta.dir}/../.workflow/linkedin-outreach.json`).json();
+  const me = await mcp(tool, "get_my_profile", { max_scrolls: 1 });
+  if (me.url?.replace(/\/$/, "") !== `https://www.linkedin.com/in/${config.account_username}` || !me.sections?.main_profile) {
+    throw new Error(me.message || "Could not verify the configured LinkedIn account");
+  }
+  await ledger(["start"]);
+  let reason, summary;
+  try {
+    let batch;
+    do {
+      batch = await runInvites(null, tool, { mcpSearch: true });
+    } while (!batch.done);
+    reason = batch.reason;
+  } catch (error) {
+    reason = String(error.message ?? error);
+  } finally {
+    summary = (await ledger(["finish"])).json();
+  }
+  return { reason, ...summary };
 }
 
 /** Up to `wanted` fresh posts from the frontier-lab posts search, one per author due for engagement. */
