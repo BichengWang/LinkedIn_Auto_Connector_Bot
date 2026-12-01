@@ -36,7 +36,8 @@
     "recruiting": "\\b(recruit(?:er|ers|ing|ment)|sourcer|talent acquisition|talent partner)\\b",
     "expert": "\\b(research (?:scientist|engineer)|applied scientist|machine learning (?:engineer|scientist|researcher)|(?:AI|ML|LLM|NLP|computer vision|robotics) (?:researcher|scientist|engineer)|(?:research|scientist|engineer) (?:in|for) (?:AI|ML|LLMs?))\\b",
     "ai": "\\b(AI|ML|LLMs?|machine learning|artificial intelligence|foundation models?|robotics|computer vision|deep learning|reinforcement learning|natural language processing)\\b",
-    "investor": "\\b(general partner|managing partner|investment partner|venture partner|investor|venture capital(?:ist)?|partner|principal)\\b",
+    "investor": "\\b(general partner|managing partner|investment partner|venture partner|investor|venture capitalist|partner|principal)\\b",
+    "fund_operations": "\\b(GTM|go[- ]to[- ]market|operating|operations|platform|marketing|portfolio support|business development|community|communications?)\\s+(?:partner|principal)\\b|\\b(?:partner|principal)\\s*[,–—:-]\\s*(?:GTM|go[- ]to[- ]market|marketing|portfolio support|business development|community|communications?)\\b",
     "fund": "\\b(Sequoia|Andreessen Horowitz|a16z|Accel|Lightspeed|Index Ventures|General Catalyst|Khosla Ventures|NEA|Bessemer|Founders Fund|GV|CapitalG|NVentures|SoftBank|Coatue|Insight Partners|Felicis|Menlo Ventures|Radical Ventures)\\b"
   },
   "searches": [
@@ -68,7 +69,7 @@
     {
       "name": "ai-investors",
       "requires": ["investor", "ai", "fund"],
-      "excludes": ["recruiting"],
+      "excludes": ["recruiting", "fund_operations"],
       "keywords": ["AI investor Sequoia", "AI partner Andreessen Horowitz", "AI investor Lightspeed", "AI partner Khosla Ventures", "AI investor General Catalyst", "AI partner Radical Ventures"],
       "network": ["S", "O"]
     }
