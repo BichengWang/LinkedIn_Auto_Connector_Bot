@@ -1,20 +1,11 @@
 # LinkedIn monthly catch-ups
 
-One agent sends every catch-up on [Catch up](https://www.linkedin.com/mynetwork/catch-up/all/): birthdays, job changes, work anniversaries and education. Don't start Orca workers or subagents; every action shares one LinkedIn account. Pages are read in my Chrome through the omp browser relay. Writes go through the LinkedIn MCP server, and only the driver may make them.
+Kenneth’s standing authorization (2026-10-24) covers LinkedIn’s exact preset on each [Catch Up](https://www.linkedin.com/mynetwork/catch-up/all/) card, once per connection and occasion, including existing conversations. Work alone. Use the driver for every send.
 
-**Standing authorization** (Kenneth, 2026-10-24). The round may send each person on the Catch up tabs LinkedIn's own preset text for their card ("Wishing you a very happy birthday!", "Congrats on starting your new role at …!") without per-recipient confirmation. This satisfies the `linkedin-mcp` skill's confirmation rule, for this workflow only.
+Wait for any outreach round using the same tab to finish. Use OMP JavaScript eval with the Chrome relay and LinkedIn MCP.
 
-Catch-ups go to existing connections, so they are exempt from the warm-up rule against messaging anyone I already have a conversation with. The ledger still allows one catch-up per person and occasion: one birthday or work anniversary a year, one per new role or school.
+1. Load `const P = await import(process.cwd() + "/.scripts/linkedin_pages.js")`. Run `const items = await P.collectCatchups(browser)` (600 s). If OMP cannot find its local relay, reload the enabled OMP extension in Chrome and retry collection once.
+2. Starting at `i = 0`, run `await P.deliver(tool, items.slice(i, i + 10))` (900 s per cell). Keep each result and advance by 10 until done. Stop the round on any `stop: true`. Never retry a refused or `unknown` write.
+3. Always run `await P.closeTab(browser)`. Report counts by occasion type and outcome. Count a send only when the driver returns `outcome: "sent"`. If collection fails, report the error, zero attempts and an unknown number due.
 
-Load the driver in a JS eval cell with `const P = await import(process.cwd() + "/.scripts/linkedin_pages.js")`, and pass it the cell's `browser` and `tool`.
-
-1. Run `const items = await P.collectCatchups(browser)` (timeout 600 s). It reads every Catch up tab and returns the catch-ups not yet sent.
-2. Send all of them: `await P.deliver(tool, items.slice(i, i + 10))`, 10 items per cell, timeout 900 s, until every item is settled. Send each item exactly as returned.
-3. Run `await P.closeTab(browser)`. Reply with the counts by reason and outcome, failures and blockers.
-
-## Rules
-
-- Never change the text, and never call `send_message` yourself. Never retry a write the ledger refused or recorded as `unknown`.
-- A Chrome sign-in page, captcha or verification step: stop and ask me to finish it.
-- `enter_to_send_enabled`: stop and ask me to switch LinkedIn to "Click Send to send".
-- The ledger in `~/.linkedin-outreach/` holds personal data. Never copy it into the repo.
+For sign-in, captcha or verification, stop and ask Kenneth to finish it. For `enter_to_send_enabled`, ask him to select “Click Send to send”. Keep the personal ledger in `~/.linkedin-outreach/`.
