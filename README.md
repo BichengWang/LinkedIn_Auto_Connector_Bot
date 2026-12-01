@@ -27,14 +27,14 @@ Two ways to work LinkedIn from this repo:
 
 An [Orca](https://github.com/stablyai/orca) automation starts one agent round every 3 hours:
 
-1. **Warm-ups.** The agent reads your Connections page (Recently added) and Who's Viewed Your Profile.
+1. **Cold invites.** The invitation stage runs first. The driver searches the audiences in `.workflow/linkedin-outreach.json`, prioritizes frontier labs, and can send up to 100 invitations in ten minutes. The ledger counts a new send when LinkedIn shows Pending after submission. An on-demand invitation-only round stops after this stage.
+2. **Warm-ups.** The agent reads your Connections page (Recently added) and Who's Viewed Your Profile.
    - **New connections** and **1st-degree viewers from the last 7 days** each get one short, personalized self-intro.
    - **2nd- and 3rd-degree viewers** get an invite with a note instead.
    - **Anyone you already have a conversation with is skipped.** Before writing, the round opens that person's composer and retires anyone with existing messages.
-2. **Cold invites.** The agent pages through the people searches in `.workflow/linkedin-outreach.json` and sends invites, up to `invites_per_window` (100) per `window_hours` (3). The `frontier-labs` search gets 4 of every 6 search pages, and frontier-lab candidates are invited before anyone else.
 3. **Posts.** The agent finds your connections at the `frontier_labs` companies, a few search pages per round. Frontier-lab connections first, then connections from the last 14 days, each get one like and one comment on their newest own post from the last 14 days. Most of them rarely post, so the rest of the round's 8 posts come from LinkedIn's posts search for the past week's posts by frontier-lab people; an author counts only when a frontier-lab people search found them or their headline names a lab. Each person is checked at most once a week, within daily caps of 40 likes and 20 comments.
 
-The agent drafts each message and comment itself, in the voice set in the runbook. Everything else is deterministic. Every write waits a random 15–75 s after the previous one. The ledger refuses any write that would break a cap, repeat a person, post or text, or skip the conversation check. Three failed invites in a row pause invites until the next day, which is how LinkedIn's weekly limit shows up. A round won't start while another is running or within 2.5 hours of the last one.
+The agent drafts each message and comment itself, in the voice set in the runbook. Everything else is deterministic. Invitations are spaced at least six seconds apart. Other writes keep their 15–75 second gap. The ledger refuses any write that would break a cap, repeat a person, post or text, or skip the conversation check. Three failed invites in a row pause invites until the next day, which is how LinkedIn's weekly limit shows up. A round won't start while another is running or within ten minutes of the last start.
 
 ### Setup
 
@@ -62,7 +62,7 @@ A second automation sends everything on the Catch up tabs (Birthdays, Job change
 orca automations create --name "LinkedIn monthly catch-ups" --trigger "30 10 1 * *" \
   --timezone America/Los_Angeles --provider omp --workspace "path:$PWD" --workspace-mode existing \
   --missed-run-grace-minutes 720 --precheck "pgrep -x 'Google Chrome'" \
-  --prompt "Run this month's LinkedIn catch-ups. Read and follow .workflow/linkedin-catchup.md in this workspace exactly; it carries my standing authorization for the catch-up messages it describes. Work alone: no Orca workers or subagents. Finish when every catch-up is settled, or stop at a precise blocker."
+  --prompt "Run .workflow/linkedin-catchup.md in OMP. Report confirmed sends and any blocker."
 ```
 
 LinkedIn keeps birthdays on Catch up for about 10 days, so a monthly run reaches only the birthdays from the last 10 days or so. Some catch-ups fail with `recipient_resolution_failed`: the LinkedIn MCP server refuses profiles that show two Message buttons, such as one with a new-role highlight. After two failures the ledger stops retrying that occasion.

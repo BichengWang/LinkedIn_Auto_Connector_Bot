@@ -1,8 +1,8 @@
 {
   "timezone": "America/Los_Angeles",
-  "window_hours": 3,
+  "account_username": "kennethbcwang",
+  "window_minutes": 10,
   "invites_per_window": 100,
-  "round_min_gap_hours": 2.5,
   "messages_per_day": 50,
   "reactions_per_day": 40,
   "comments_per_day": 20,
@@ -30,44 +30,47 @@
     "Periodic Labs": "108918379"
   },
   "frontier_headline_pattern": "OpenAI|Anthropic|DeepMind|\\bGDM\\b|\\bxAI\\b|SpaceXSI|SpaceX Super ?Intelligence|Mistral|Thinking Machines|Reflection AI|Physical Intelligence|Periodic Labs",
+  "headline_patterns": {
+    "company": "\\b(Google|Alphabet|Meta|Amazon|AWS|Microsoft|Apple|NVIDIA|AMD|Salesforce|Databricks|Snowflake|ServiceNow|Stripe|Cloudflare|TSMC|ASML|Tesla|Waymo|Broadcom|Adobe|Netflix|Uber)\\b",
+    "leadership": "\\b(CTO|chief technology officer|(?:head|director|VP|vice president|manager|lead) (?:of |for )?(?:[\\w&/-]+ ){0,2}(?:engineering|engineers)|engineering (?:manager|lead|head|director|VP))\\b",
+    "recruiting": "\\b(recruit(?:er|ers|ing|ment)|sourcer|talent acquisition|talent partner)\\b",
+    "expert": "\\b(research (?:scientist|engineer)|applied scientist|machine learning (?:engineer|scientist|researcher)|(?:AI|ML|LLM|NLP|computer vision|robotics) (?:researcher|scientist|engineer)|(?:research|scientist|engineer) (?:in|for) (?:AI|ML|LLMs?))\\b",
+    "ai": "\\b(AI|ML|LLMs?|machine learning|artificial intelligence|foundation models?|robotics|computer vision|deep learning|reinforcement learning|natural language processing)\\b",
+    "investor": "\\b(general partner|managing partner|investment partner|venture partner|investor|venture capital(?:ist)?|partner|principal)\\b",
+    "fund": "\\b(Sequoia|Andreessen Horowitz|a16z|Accel|Lightspeed|Index Ventures|General Catalyst|Khosla Ventures|NEA|Bessemer|Founders Fund|GV|CapitalG|NVentures|SoftBank|Coatue|Insight Partners|Felicis|Menlo Ventures|Radical Ventures)\\b"
+  },
   "searches": [
     {
       "name": "frontier-labs",
       "frontier": true,
-      "weight": 4,
-      "keywords": [
-        "member of technical staff",
-        "research scientist",
-        "research engineer",
-        "software engineer",
-        "machine learning",
-        "infrastructure",
-        "product",
-        "lead"
-      ],
+      "weight": 3,
+      "keywords": ["research scientist", "engineering manager", "technical recruiter", "member of technical staff", "research engineer", "head of engineering"],
       "network": ["S", "O"]
     },
     {
-      "name": "ai-ml-us",
-      "keywords": [
-        "research scientist",
-        "machine learning engineer",
-        "applied scientist",
-        "AI researcher",
-        "head of AI",
-        "director of AI",
-        "AI founder",
-        "LLM engineer"
-      ],
-      "network": ["S"],
-      "geoUrn": ["103644278"]
+      "name": "engineering-leadership",
+      "requires": ["leadership", "company"],
+      "keywords": ["engineering director NVIDIA", "engineering manager Microsoft", "head of engineering Databricks", "VP engineering Google", "engineering director Stripe", "engineering manager Meta"],
+      "network": ["S", "O"]
     },
     {
-      "name": "bay-area-ceo",
-      "keywords": ["ceo"],
-      "network": ["S"],
-      "geoUrn": ["90000084"],
-      "industry": ["1594", "6", "4"]
+      "name": "technical-recruiters",
+      "requires": ["recruiting", "company"],
+      "keywords": ["technical recruiter Google", "talent acquisition NVIDIA", "engineering recruiter Microsoft", "technical recruiter Amazon", "technical recruiter Databricks"],
+      "network": ["S", "O"]
+    },
+    {
+      "name": "ai-experts",
+      "requires": ["expert", "ai"],
+      "keywords": ["machine learning engineer", "LLM researcher", "AI research scientist", "computer vision scientist", "robotics research engineer"],
+      "network": ["S", "O"]
+    },
+    {
+      "name": "ai-investors",
+      "requires": ["investor", "ai", "fund"],
+      "excludes": ["recruiting"],
+      "keywords": ["AI investor Sequoia", "AI partner Andreessen Horowitz", "AI investor Lightspeed", "AI partner Khosla Ventures", "AI investor General Catalyst", "AI partner Radical Ventures"],
+      "network": ["S", "O"]
     }
   ]
 }
